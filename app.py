@@ -1,6 +1,7 @@
 
 import streamlit as st
 import pandas as pd
+import numpy as np
 import matplotlib.pyplot as plt
 import io
 import zipfile
@@ -26,7 +27,185 @@ st.set_page_config(
 
 
 # ============================================================
-# 2. CUSTOM DESIGN AND CSS
+# 2. HELPER FUNCTIONS
+# ============================================================
+
+def calculate_gui_metrics(results):
+    """
+    Calculate average stroke volume using complete heartbeats
+    after the initial 2-second transient.
+
+    Cardiac output = average HR * average stroke volume.
+    """
+
+    time = results["time"]
+    phase = results["phase"]
+    lv_volume = results["LV_volume"]
+
+    start_time = 2.0
+    end_time = float(time[-1])
+
+    if end_time <= start_time:
+        return {
+            "average_stroke_volume": float("nan"),
+            "average_HR": float("nan"),
+            "cardiac_output": float("nan"),
+            "complete_beats": 0
+        }
+
+    phase_start = np.interp(start_time, time, phase)
+    phase_end = np.interp(end_time, time, phase)
+
+    first_cycle = int(np.ceil(phase_start - 1e-10))
+    last_cycle = int(np.floor(phase_end + 1e-10))
+
+    stroke_volumes = []
+
+    for cycle in range(first_cycle, last_cycle):
+
+        t0 = np.interp(cycle, phase, time)
+        t1 = np.interp(cycle + 1, phase, time)
+
+        # Only use complete beats inside the selected interval
+        if t0 < start_time - 1e-8:
+            continue
+
+        if t1 > end_time + 1e-8:
+            continue
+
+        indices = np.where(
+            (time > t0) & (time < t1)
+        )[0]
+
+        volume_values = [
+            np.interp(t0, time, lv_volume)
+        ]
+
+        volume_values.extend(lv_volume[indices])
+
+        volume_values.append(
+            np.interp(t1, time, lv_volume)
+        )
+
+        volume_values = np.array(volume_values)
+
+        beat_stroke_volume = (
+            np.max(volume_values) - np.min(volume_values)
+        )
+
+        stroke_volumes.append(beat_stroke_volume)
+
+    if len(stroke_volumes) > 0:
+        average_sv = float(np.mean(stroke_volumes))
+    else:
+        average_sv = float("nan")
+
+    average_hr = (
+        (phase_end - phase_start)
+        / (end_time - start_time)
+        * 60.0
+    )
+
+    cardiac_output = average_hr * average_sv / 1000.0
+
+    return {
+        "average_stroke_volume": average_sv,
+        "average_HR": float(average_hr),
+        "cardiac_output": float(cardiac_output),
+        "complete_beats": len(stroke_volumes)
+    }
+
+
+def create_metrics_dataframe(results, gui_metrics):
+
+    """Prepare the detailed numerical analysis table."""
+
+    metrics_data = {
+
+        "Parameter": [
+            "Minimum LVP",
+            "Maximum LVP",
+            "Minimum LAP",
+            "Maximum LAP",
+            "Minimum Descending Arterial Pressure",
+            "Maximum Descending Arterial Pressure",
+            "Minimum Ascending Aortic Pressure",
+            "Maximum Ascending Aortic Pressure",
+            "Minimum Aortic Flow",
+            "Maximum Aortic Flow",
+            "Minimum LV Volume",
+            "Maximum LV Volume",
+            "Average Stroke Volume",
+            "Cardiac Output",
+            "Average Heart Rate",
+            "Minimum Heart Rate",
+            "Maximum Heart Rate",
+            "Complete Heartbeats Used",
+            "Total Volume Variation",
+            "Relative Volume Variation",
+            "Calculated Final Cardiac Phase",
+            "Expected Final Cardiac Phase",
+            "Phase Difference"
+        ],
+
+        "Value": [
+            results["LVP_min"],
+            results["LVP_max"],
+            results["LAP_min"],
+            results["LAP_max"],
+            results["AP_min"],
+            results["AP_max"],
+            float(np.min(results["x4"])),
+            float(np.max(results["x4"])),
+            results["flow_min"],
+            results["flow_max"],
+            results["LV_volume_min"],
+            results["LV_volume_max"],
+            gui_metrics["average_stroke_volume"],
+            gui_metrics["cardiac_output"],
+            gui_metrics["average_HR"],
+            results["minimum_HR"],
+            results["maximum_HR"],
+            gui_metrics["complete_beats"],
+            results["volume_variation"],
+            results["relative_volume_variation"],
+            results["calculated_final_phase"],
+            results["expected_final_phase"],
+            results["phase_difference"]
+        ],
+
+        "Unit": [
+            "mmHg",
+            "mmHg",
+            "mmHg",
+            "mmHg",
+            "mmHg",
+            "mmHg",
+            "mmHg",
+            "mmHg",
+            "mL/s",
+            "mL/s",
+            "mL",
+            "mL",
+            "mL",
+            "L/min",
+            "BPM",
+            "BPM",
+            "BPM",
+            "Beats",
+            "mL",
+            "%",
+            "Cycles",
+            "Cycles",
+            "Cycles"
+        ]
+    }
+
+    return pd.DataFrame(metrics_data)
+
+
+# ============================================================
+# 3. CUSTOM DESIGN AND CSS
 # ============================================================
 
 st.markdown("""
@@ -272,9 +451,8 @@ hr {
 
 
 # ============================================================
-# 3. HEADER
+# 4. HEADER
 # ============================================================
-
 
 st.markdown("""
 <div style="
@@ -309,9 +487,8 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 
-
 # ============================================================
-# 4. SIMULATION CONTROL PANEL
+# 5. SIMULATION CONTROL PANEL
 # ============================================================
 
 st.markdown(
@@ -384,7 +561,7 @@ with st.form("simulation_form"):
 
 
 # ============================================================
-# 5. RUN THE SIMULATION
+# 6. RUN THE SIMULATION
 # ============================================================
 
 if run_button:
@@ -402,6 +579,10 @@ if run_button:
             )
 
             st.session_state["simulation_results"] = results
+
+            # Store selected settings
+            st.session_state["selected_profile"] = profile
+            st.session_state["selected_duration"] = duration
 
         st.markdown(
             """
@@ -425,14 +606,22 @@ if run_button:
         st.error(f"Simulation failed: {error}")
 
 
-
 # ============================================================
-# 6. DISPLAY RESULTS
+# 7. DISPLAY RESULTS
 # ============================================================
 
 if "simulation_results" in st.session_state:
 
     results = st.session_state["simulation_results"]
+
+    # Calculate corrected GUI metrics
+    gui_metrics = calculate_gui_metrics(results)
+
+    # Prepare detailed numerical table
+    metrics_df = create_metrics_dataframe(
+        results,
+        gui_metrics
+    )
 
     st.markdown("---")
 
@@ -443,7 +632,7 @@ if "simulation_results" in st.session_state:
 
     heart_rate_now = results["heart_rate"]
 
-    # Animation speed uses the initial HR.
+    # Animation speed uses the initial HR
     animation_hr = max(float(heart_rate_now[0]), 1)
 
     animation_duration = 60.0 / animation_hr
@@ -469,11 +658,10 @@ if "simulation_results" in st.session_state:
             "(initial heart rate)"
         )
 
-   
-   
     with col_info:
 
         profile_descriptions = {
+
             PROFILE_CONSTANT: (
                 "Constant Heart Rate",
                 "The heart rate remains at 80 BPM throughout "
@@ -513,19 +701,25 @@ if "simulation_results" in st.session_state:
         hr1, hr2, hr3 = st.columns(3)
 
         with hr1:
+
             st.caption("MINIMUM HR")
+
             st.markdown(
                 f"### {results['minimum_HR']:.1f} BPM"
             )
 
         with hr2:
+
             st.caption("AVERAGE HR")
+
             st.markdown(
-                f"### {results['average_HR']:.1f} BPM"
+                f"### {gui_metrics['average_HR']:.1f} BPM"
             )
 
         with hr3:
+
             st.caption("MAXIMUM HR")
+
             st.markdown(
                 f"### {results['maximum_HR']:.1f} BPM"
             )
@@ -550,11 +744,8 @@ if "simulation_results" in st.session_state:
         )
 
 
-
-
-
     # ========================================================
-    # 7. IMPORTANT NUMERICAL METRICS
+    # 8. IMPORTANT NUMERICAL METRICS
     # ========================================================
 
     st.markdown(
@@ -565,58 +756,77 @@ if "simulation_results" in st.session_state:
     metric1, metric2, metric3, metric4 = st.columns(4)
 
     with metric1:
+
         st.metric(
             "Maximum LVP",
             f'{results["LVP_max"]:.2f} mmHg'
         )
 
     with metric2:
+
         st.metric(
             "Maximum LAP",
             f'{results["LAP_max"]:.2f} mmHg'
         )
 
     with metric3:
+
         st.metric(
             "Maximum Aortic Flow",
             f'{results["flow_max"]:.2f} mL/s'
         )
 
     with metric4:
+
         st.metric(
-            "Stroke Volume",
-            f'{results["stroke_volume"]:.2f} mL'
+            "Average Stroke Volume",
+            f'{gui_metrics["average_stroke_volume"]:.2f} mL'
         )
 
     metric5, metric6, metric7, metric8 = st.columns(4)
 
     with metric5:
+
         st.metric(
-            "Average HR",
-            f'{results["average_HR"]:.2f} BPM'
+            "Cardiac Output",
+            f'{gui_metrics["cardiac_output"]:.2f} L/min'
         )
 
     with metric6:
+
+        st.metric(
+            "Average HR",
+            f'{gui_metrics["average_HR"]:.2f} BPM'
+        )
+
+    with metric7:
+
         st.metric(
             "Minimum HR",
             f'{results["minimum_HR"]:.2f} BPM'
         )
 
-    with metric7:
+    with metric8:
+
         st.metric(
             "Maximum HR",
             f'{results["maximum_HR"]:.2f} BPM'
         )
 
-    with metric8:
-        st.metric(
-            "Volume Variation",
-            f'{results["relative_volume_variation"]:.5f} %'
-        )
+    st.caption(
+        f'Average stroke volume is calculated using '
+        f'{gui_metrics["complete_beats"]} complete heartbeats '
+        f'after the initial 2-second transient.'
+    )
+
+    st.caption(
+        "Cardiac output is calculated from average heart rate "
+        "and average stroke volume."
+    )
 
 
     # ========================================================
-    # 8. GRAPH GENERATION
+    # 9. GRAPH GENERATION
     # ========================================================
 
     st.markdown(
@@ -663,6 +873,7 @@ if "simulation_results" in st.session_state:
         ax.set_facecolor("#111f32")
 
         for spine in ax.spines.values():
+
             spine.set_color("#33465e")
 
 
@@ -673,6 +884,7 @@ if "simulation_results" in st.session_state:
         # GRAPH 1: HEART PRESSURES
 
         fig1, ax1 = plt.subplots(figsize=(10, 4.5))
+
         fig1.patch.set_facecolor("#08111f")
 
         ax1.plot(
@@ -706,12 +918,14 @@ if "simulation_results" in st.session_state:
         )
 
         fig1.tight_layout()
+
         figures["Heart Pressures"] = fig1
 
 
         # GRAPH 2: ARTERIAL PRESSURES
 
         fig2, ax2 = plt.subplots(figsize=(10, 4.5))
+
         fig2.patch.set_facecolor("#08111f")
 
         ax2.plot(
@@ -719,7 +933,7 @@ if "simulation_results" in st.session_state:
             results["x3"],
             color="#a78bfa",
             linewidth=1.4,
-            label="Descending Arterial Pressure"
+            label="Descending Arterial Pressure (x3)"
         )
 
         ax2.plot(
@@ -727,7 +941,7 @@ if "simulation_results" in st.session_state:
             results["x4"],
             color="#f6b95f",
             linewidth=1.4,
-            label="Ascending Aortic Pressure"
+            label="Ascending Aortic Pressure (x4)"
         )
 
         style_graph(
@@ -745,12 +959,14 @@ if "simulation_results" in st.session_state:
         )
 
         fig2.tight_layout()
+
         figures["Arterial Pressures"] = fig2
 
 
         # GRAPH 3: AORTIC BLOOD FLOW
 
         fig3, ax3 = plt.subplots(figsize=(10, 4.5))
+
         fig3.patch.set_facecolor("#08111f")
 
         ax3.plot(
@@ -783,12 +999,14 @@ if "simulation_results" in st.session_state:
         )
 
         fig3.tight_layout()
+
         figures["Aortic Blood Flow"] = fig3
 
 
         # GRAPH 4: PRESSURE-VOLUME LOOP
 
         fig4, ax4 = plt.subplots(figsize=(7, 5))
+
         fig4.patch.set_facecolor("#08111f")
 
         ax4.plot(
@@ -806,6 +1024,7 @@ if "simulation_results" in st.session_state:
         )
 
         fig4.tight_layout()
+
         figures["Pressure-Volume Loop"] = fig4
 
         return figures
@@ -870,77 +1089,13 @@ if "simulation_results" in st.session_state:
 
 
     # ========================================================
-    # 9. DETAILED NUMERICAL ANALYSIS
+    # 10. DETAILED NUMERICAL ANALYSIS
     # ========================================================
 
     st.markdown(
         '<div class="section-title">05 — Detailed Numerical Analysis</div>',
         unsafe_allow_html=True
     )
-
-    metrics_data = {
-
-        "Parameter": [
-            "Minimum LVP",
-            "Maximum LVP",
-            "Minimum LAP",
-            "Maximum LAP",
-            "Minimum Arterial Pressure",
-            "Maximum Arterial Pressure",
-            "Minimum Aortic Flow",
-            "Maximum Aortic Flow",
-            "Minimum LV Volume",
-            "Maximum LV Volume",
-            "Stroke Volume",
-            "Total Volume Variation",
-            "Relative Volume Variation",
-            "Calculated Final Cardiac Phase",
-            "Expected Final Cardiac Phase",
-            "Phase Difference"
-        ],
-
-        "Value": [
-            results["LVP_min"],
-            results["LVP_max"],
-            results["LAP_min"],
-            results["LAP_max"],
-            results["AP_min"],
-            results["AP_max"],
-            results["flow_min"],
-            results["flow_max"],
-            results["LV_volume_min"],
-            results["LV_volume_max"],
-            results["stroke_volume"],
-            results["volume_variation"],
-            results["relative_volume_variation"],
-            results["calculated_final_phase"],
-            results["expected_final_phase"],
-            results["phase_difference"]
-        ],
-
-        "Unit": [
-            "mmHg",
-            "mmHg",
-            "mmHg",
-            "mmHg",
-            "mmHg",
-            "mmHg",
-            "mL/s",
-            "mL/s",
-            "mL",
-            "mL",
-            "mL",
-            "mL",
-            "%",
-            "Cycles",
-            "Cycles",
-            "Cycles"
-        ]
-    }
-
-    metrics_df = pd.DataFrame(metrics_data)
-
-    # Format and style the numerical table
 
     styled_metrics = (
         metrics_df.style
@@ -981,7 +1136,7 @@ if "simulation_results" in st.session_state:
 
 
     # ========================================================
-    # 10. DOWNLOAD SIMULATION DATA
+    # 11. DOWNLOAD SIMULATION DATA
     # ========================================================
 
     st.markdown(
@@ -1005,7 +1160,11 @@ if "simulation_results" in st.session_state:
 
         "Aortic Flow (mL/s)": results["x5"],
 
-        "Cardiac Phase": results["phase"]
+        "Cardiac Phase": results["phase"],
+
+        "LV Volume (mL)": results["LV_volume"],
+
+        "Total Volume (mL)": results["total_volume"]
 
     })
 
@@ -1019,7 +1178,7 @@ if "simulation_results" in st.session_state:
         compression=zipfile.ZIP_DEFLATED
     ) as zip_file:
 
-        # Add CSV results
+        # Add CSV simulation results
 
         zip_file.writestr(
             "simulation_results.csv",
@@ -1053,7 +1212,7 @@ if "simulation_results" in st.session_state:
                 image_buffer.getvalue()
             )
 
-        # Add numerical metrics
+        # Add updated numerical metrics
 
         zip_file.writestr(
             "simulation_metrics.csv",
@@ -1084,7 +1243,7 @@ if "simulation_results" in st.session_state:
 
 
     # ========================================================
-    # 11. FOOTER
+    # 12. FOOTER
     # ========================================================
 
     st.markdown("---")
@@ -1103,7 +1262,7 @@ if "simulation_results" in st.session_state:
 
 
 # ============================================================
-# 12. INITIAL SCREEN BEFORE SIMULATION
+# 13. INITIAL SCREEN BEFORE SIMULATION
 # ============================================================
 
 else:
