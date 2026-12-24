@@ -15,7 +15,7 @@ from scipy.integrate import solve_ivp
 # Compliance parameters
 C_S = 1.33
 C_LA = 4.40
-C_A = 4.40
+C_A = 0.08
 
 # Resistance parameters
 R_C = 0.0398
